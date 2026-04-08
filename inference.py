@@ -44,7 +44,8 @@ def _safe_action_text(action: Dict[str, Any]) -> str:
 
 _TASK_HINTS = {
     "task1_zombie": (
-        "Find zombie EC2 resources: CPU < 2%, inbound_traffic_mb < 1, io_ops == 0. "
+        "Find zombie EC2 resources: CPU < 2%, inbound_traffic_mb < 1, io_ops == 0, AND last_accessed "
+        "more than 30 days before the end of billing_summary.date_range (recently used idle boxes are batch jobs, not zombies). "
         "List every resource at once with query_infra and an empty filter, "
         "then flag each zombie with anomaly_type='zombie' and call submit_report."
     ),
@@ -61,6 +62,8 @@ _TASK_HINTS = {
         f"Audit for these anomaly types: {list(ANOMALY_TYPES)}. "
         "Use query_infra with an empty filter (all resources, including cross_region_egress_gb), "
         "query_saas (seat usage) and query_billing with group_by='resource_id' (spend spikes). "
+        "Zombies must also be unused for 30+ days; overprovisioned RDS is low CPU AND high daily cost; "
+        "a spike is a sustained multi-day jump, not a one-day blip. "
         "Flag each anomaly once with its exact anomaly_type, recommend_action for each flagged "
         "resource, then submit_report."
     ),

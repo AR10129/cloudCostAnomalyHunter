@@ -11,6 +11,7 @@ actions, so it can take over mid-episode.
 from __future__ import annotations
 
 import json
+from datetime import date
 from statistics import median
 from typing import Any, Dict, List, Optional
 
@@ -34,10 +35,16 @@ REMEDIATION_BY_TYPE = {
 SPIKE_RATIO = 2.5
 CROSS_REGION_EGRESS_GB = 1000.0
 SAAS_UTILIZATION = 0.75
+ZOMBIE_IDLE_DAYS = 30
 
 
-def is_zombie(r: Dict[str, Any]) -> bool:
-    return r["utilization_cpu_pct"] < 2 and r["inbound_traffic_mb"] < 1 and r["io_ops"] < 1
+def is_zombie(r: Dict[str, Any], as_of: Optional[str]) -> bool:
+    """Idle on every utilization signal *and* not accessed for over 30 days."""
+    idle_now = r["utilization_cpu_pct"] < 2 and r["inbound_traffic_mb"] < 1 and r["io_ops"] < 1
+    if not idle_now or not as_of:
+        return idle_now
+    idle_days = (date.fromisoformat(as_of) - date.fromisoformat(r["last_accessed"])).days
+    return idle_days > ZOMBIE_IDLE_DAYS
 
 
 class HeuristicAgent:
@@ -51,6 +58,7 @@ class HeuristicAgent:
         self.recommended: set = set()
         self.issued: Dict[str, int] = {}
         self._last_billing_filter: Dict[str, Any] = {}
+        self.as_of: Optional[str] = None
 
     # -------------------------------------------------------------- public
 
@@ -68,6 +76,9 @@ class HeuristicAgent:
     # -------------------------------------------------------------- memory
 
     def _ingest(self, obs: Dict[str, Any]) -> None:
+        date_range = (obs.get("billing_summary") or {}).get("date_range") or []
+        if date_range:
+            self.as_of = date_range[-1]
         for r in obs.get("infra_query_results") or []:
             self.resources[r["resource_id"]] = r
         if obs.get("infra_query_result"):
@@ -103,7 +114,7 @@ class HeuristicAgent:
         if not self.resources:
             return {"action_type": "query_infra", "filter": {}}
         for rid, r in self.resources.items():
-            if rid not in flagged and is_zombie(r):
+            if rid not in flagged and is_zombie(r, self.as_of):
                 return _flag(rid, "zombie", "high", "near-zero CPU, no inbound traffic and no IO")
         return {"action_type": "submit_report"}
 
@@ -164,7 +175,7 @@ class HeuristicAgent:
 
         findings: List[Dict[str, Any]] = []
         for rid, r in self.resources.items():
-            if r["service"] == "EC2" and is_zombie(r):
+            if r["service"] == "EC2" and is_zombie(r, self.as_of):
                 findings.append(_flag(rid, "zombie", "high", "idle EC2: no CPU, traffic or IO"))
             if r["service"] == "RDS" and r["utilization_cpu_pct"] < 10 and r["daily_cost"] > 35:
                 findings.append(_flag(rid, "overprovisioned_rds", "medium", "expensive RDS under 10% CPU"))

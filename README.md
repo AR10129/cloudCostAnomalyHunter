@@ -66,15 +66,19 @@ Dense reward is implemented in `env/reward.py`.
 
 ### Task 1: Zombie Resource Detection (Easy)
 
-Input: 90-day billing + infra snapshot. Objective: find 3 injected zombie resources.
+Input: 90-day billing + infra snapshot. Objective: find 3 zombie resources: idle on CPU, traffic and IO **and** not accessed for over 30 days. Decoys include nightly batch boxes that look idle in the snapshot but were used in the last few days, and low-CPU instances still serving traffic.
 
 ### Task 2: Cost Spike Root-Cause Analysis (Medium)
 
-Input: 180-day billing with one injected spike. Objective: detect spike date, service, root cause, and saving estimate. The saving label is the spend above the pre-spike baseline during the spike, computed from the generated data.
+Input: 180-day billing with one injected spike. Objective: detect spike date, service, root cause, and saving estimate. The saving label is the spend above the pre-spike baseline during the spike, computed from the generated data. Decoys: a one-day cost blip and organic cost growth on other resources.
 
 ### Task 3: Multi-Vector Anomaly Audit (Hard)
 
-Input: 365-day billing + infra snapshot + SaaS licenses. Objective: identify and classify five anomaly types (severity-weighted, up to 0.90), then recommend remediations for detected anomalies (up to 0.10).
+Input: 365-day billing + infra snapshot + SaaS licenses. Objective: identify and classify five anomaly types (severity-weighted, up to 0.90), then recommend remediations for detected anomalies (up to 0.10). Decoys: a recently used idle EC2, a low-CPU but cheap RDS, an S3 bucket with moderate egress, and a one-day cost blip.
+
+### Seeds
+
+The seed controls which resources are anomalous, resource IDs, spike start/length/size, which SaaS tool is over-licensed, and decoy placement. The same seed always produces the same episode; different seeds produce different labels, so answers cannot be memorized.
 
 ## Setup Instructions
 
@@ -128,15 +132,15 @@ python baseline/run_baseline.py
 
 ## Baseline Scores
 
-Heuristic baseline, seeds 1-10 (scores are clamped to the open interval (0, 1)):
+Seeds 1-10, mean ± std (scores are clamped to the open interval (0, 1)):
 
-| Task | Heuristic | Max |
-|---|---|---|
-| Task 1: Zombie Detection | 0.999 | 0.999 |
-| Task 2: Spike RCA | 0.999 | 0.999 |
-| Task 3: Full Audit | 0.999 | 0.999 |
+| Task | Full-rule heuristic | Threshold-only heuristic | Max |
+|---|---|---|---|
+| Task 1: Zombie Detection | 0.999 ± 0.000 | 0.800 ± 0.000 | 0.999 |
+| Task 2: Spike RCA | 0.999 ± 0.000 | 0.999 ± 0.000 | 0.999 |
+| Task 3: Full Audit | 0.999 ± 0.000 | 0.950 ± 0.000 | 0.999 |
 
-LLM results have not been measured yet. Note that anomaly placement is currently fixed across seeds, so a hand-tuned rule set can saturate the benchmark.
+The full-rule heuristic encodes the exact anomaly definitions the generator uses, so it is an upper-bound reference, not a competitor. The threshold-only variant ignores how long a resource has been idle and is caught by the decoys. LLM results have not been measured yet.
 
 ## Contributing / Extending
 

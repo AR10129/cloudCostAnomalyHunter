@@ -44,9 +44,28 @@ def test_flag_everything_scores_near_zero() -> None:
 
 def test_heuristic_solves_tasks_through_public_interface_only() -> None:
     for task in TASK_NAMES:
-        env = CloudCostEnv(task_name=task, seed=3)
-        agent = HeuristicAgent(task)
+        for seed in (1, 3, 42):
+            env = CloudCostEnv(task_name=task, seed=seed)
+            agent = HeuristicAgent(task)
+            obs, done, info = env.reset(), False, {}
+            while not done:
+                obs, _, done, info = env.step(agent.act(obs.model_dump()))
+            assert info["final_score"] > 0.95, (task, seed)
+
+
+class _ThresholdOnlyAgent(HeuristicAgent):
+    """Ignores how long a resource has been idle, so it falls for batch-job decoys."""
+
+    def _ingest(self, obs):
+        super()._ingest(obs)
+        self.as_of = None
+
+
+def test_threshold_only_agent_is_penalized_by_decoys() -> None:
+    for seed in (1, 2, 3):
+        env = CloudCostEnv(task_name="task1_zombie", seed=seed)
+        agent = _ThresholdOnlyAgent("task1_zombie")
         obs, done, info = env.reset(), False, {}
         while not done:
             obs, _, done, info = env.step(agent.act(obs.model_dump()))
-        assert info["final_score"] > 0.95, task
+        assert info["final_score"] < 0.9, seed
