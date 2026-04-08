@@ -23,31 +23,42 @@ Observation is a typed structured payload represented by `Observation` in `env/m
 
 - `step: int` current step index.
 - `billing_summary: BillingSummary` aggregated cost statistics.
-- `recent_query_results: Optional[List[Dict[str, Any]]]` latest billing query rows.
-- `infra_query_result: Optional[ResourceInfo]` latest infra lookup payload.
+- `max_steps: int` step budget.
+- `recent_query_results` / `recent_query_total` latest billing rows or `group_by` aggregates (page of 50) and the total match count.
+- `infra_query_result` / `infra_query_results` latest single or filtered infra lookup.
+- `saas_query_results` latest SaaS license lookup.
 - `flagged_so_far: List[AnomalyFlag]` anomaly flags submitted so far.
+- `last_action_error: Optional[str]` validation or lookup error for the previous action.
 - `step_reward: float` dense incremental reward.
 - `done: bool` episode completion flag.
 
+Ground-truth labels are never part of the observation, `info`, `state()` or any HTTP response.
+
 ## Action Space
 
-The environment supports six function-call actions:
+The environment supports seven function-call actions (schemas in `env/models.py`):
 
-- `query_billing(filter: dict)` filters billing rows by exact field matches.
-- `query_infra(resource_id: str)` retrieves resource metadata.
-- `flag_anomaly(resource_id, anomaly_type, severity, reasoning, root_cause_category?)` logs anomaly detection.
-- `recommend_action(resource_id, action_type_detail, estimated_saving_usd)` logs remediation recommendation.
-- `write_note(content: str)` appends analyst notes to scratchpad.
-- `submit_report()` finalizes the episode and triggers grading.
+- `query_billing(filter?, group_by?, offset?)` filters billing rows by exact field matches plus `date_from`/`date_to`; `group_by` (`resource_id|service|region|date`) returns total/mean/max/max_date per group; results are paged 50 at a time.
+- `query_infra(resource_id? | filter?)` retrieves one resource, or every resource matching `filter` (empty filter lists all).
+- `query_saas(tool?)` retrieves SaaS license seat usage.
+- `flag_anomaly(resource_id, anomaly_type, severity, reasoning, root_cause_category?)` logs an anomaly. One flag per resource.
+- `recommend_action(resource_id, action_type_detail, estimated_saving_usd)` logs a remediation. One per resource.
+- `write_note(content)` appends to the agent's notes (returned in `state()`).
+- `submit_report(report?)` finalizes the episode. For Task 2, `report` carries `spike_start_date`, `service`, `root_cause_category`, `estimated_saving_usd`.
+
+Canonical anomaly types: `zombie`, `cost_spike`, `overprovisioned_rds`, `unused_saas_seats`, `cross_region_waste` (common aliases such as `spike` are normalized). Malformed actions return an error in `info["error"]` / `last_action_error` with a small penalty; they never crash the server.
 
 ## Reward Function
 
 Dense reward is implemented in `env/reward.py`.
 
-- True positive flag: `+0.15 to +0.30` depending on task severity weighting.
+- New (non-repeated) successful query: `+0.005`; repeated identical query: `0`.
+- True positive flag: `+0.10 to +0.30` depending on task and severity weighting.
 - False positive flag: `-0.05` each.
+- Duplicate flag/recommendation or malformed action: `-0.02`.
 - Root cause match (Task 2): `+0.10`.
 - Saving estimate within 20% (Task 2): `+0.05`.
+- Remediation for a detected anomaly (Task 3): `+0.02` each.
 - Efficient querying (<15 queries at submit): `+0.05`.
 - Step penalty after step 20: `-0.002` per extra step.
 
@@ -57,25 +68,13 @@ Dense reward is implemented in `env/reward.py`.
 
 Input: 90-day billing + infra snapshot. Objective: find 3 injected zombie resources.
 
-Expected baseline range:
-
-- GPT-4o: `0.70 - 0.85`
-
 ### Task 2: Cost Spike Root-Cause Analysis (Medium)
 
-Input: 180-day billing with one injected spike. Objective: detect spike date, service, root cause, and saving estimate.
-
-Expected baseline range:
-
-- GPT-4o: `0.55 - 0.70`
+Input: 180-day billing with one injected spike. Objective: detect spike date, service, root cause, and saving estimate. The saving label is the spend above the pre-spike baseline during the spike, computed from the generated data.
 
 ### Task 3: Multi-Vector Anomaly Audit (Hard)
 
-Input: 365-day billing + infra snapshot + SaaS licenses. Objective: identify and classify five anomaly types, then provide remediation quality.
-
-Expected baseline range:
-
-- GPT-4o: `0.40 - 0.55`
+Input: 365-day billing + infra snapshot + SaaS licenses. Objective: identify and classify five anomaly types (severity-weighted, up to 0.90), then recommend remediations for detected anomalies (up to 0.10).
 
 ## Setup Instructions
 
@@ -121,29 +120,23 @@ The script emits structured stdout logs using `[START]`, `[STEP]`, and `[END]` r
 
 ## Running the Baseline
 
-`baseline/run_baseline.py` is a local heuristic smoke script for reproducibility checks.
-It is not the official OpenEnv submission entrypoint.
+`baseline/run_baseline.py` runs the rule-based `HeuristicAgent` (`baseline/heuristic.py`) through the public `reset`/`step` interface only. It never reads labels or environment internals, makes no API calls, and is also the fallback policy in `inference.py`.
 
 ```bash
-export OPENAI_API_KEY=your_key_here
-python baseline/run_baseline.py
-```
-
-On Windows PowerShell:
-
-```powershell
-$env:OPENAI_API_KEY = "your_key_here"
 python baseline/run_baseline.py
 ```
 
 ## Baseline Scores
 
-| Task | Expected GPT-4o | Perfect |
+Heuristic baseline, seeds 1-10 (scores are clamped to the open interval (0, 1)):
+
+| Task | Heuristic | Max |
 |---|---|---|
-| Task 1: Zombie Detection | 0.70 - 0.85 | 1.00 |
-| Task 2: Spike RCA | 0.55 - 0.70 | 1.00 |
-| Task 3: Full Audit | 0.40 - 0.55 | 1.00 |
-| Aggregate mean | 0.55 - 0.70 | 1.00 |
+| Task 1: Zombie Detection | 0.999 | 0.999 |
+| Task 2: Spike RCA | 0.999 | 0.999 |
+| Task 3: Full Audit | 0.999 | 0.999 |
+
+LLM results have not been measured yet. Note that anomaly placement is currently fixed across seeds, so a hand-tuned rule set can saturate the benchmark.
 
 ## Contributing / Extending
 

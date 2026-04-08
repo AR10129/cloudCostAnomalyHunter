@@ -4,7 +4,7 @@ import os
 import threading
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from env.environment import CloudCostEnv
@@ -43,7 +43,10 @@ def reset(req: Optional[ResetRequest] = None) -> Dict[str, Any]:
     req = req or ResetRequest()
     session_id = req.session_id or "default"
     env = _get_or_create_env(session_id)
-    obs = env.reset(task_name=req.task_name, seed=req.seed)
+    try:
+        obs = env.reset(task_name=req.task_name, seed=req.seed)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"session_id": session_id, "observation": obs.model_dump(), "state": env.state()}
 
 

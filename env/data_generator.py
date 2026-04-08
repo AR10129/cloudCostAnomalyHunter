@@ -4,6 +4,8 @@ import random
 from datetime import date, timedelta
 from typing import Any, Dict, List
 
+from .models import ROOT_CAUSES
+
 
 def _date_range(days: int, start: date) -> List[str]:
     return [(start + timedelta(days=i)).isoformat() for i in range(days)]
@@ -44,12 +46,15 @@ def generate_task1(seed: int = 7) -> Dict[str, Any]:
                 "service": "EC2",
                 "region": rng.choice(["us-east-1", "us-west-2", "eu-west-1"]),
                 "owner": rng.choice(["ml", "backend", "analytics"]),
-                "launched_at": (start - timedelta(days=rng.randint(30, 150))).isoformat(),
-                "last_accessed": (start - timedelta(days=rng.randint(35, 90))).isoformat() if is_zombie else (start - timedelta(days=rng.randint(1, 10))).isoformat(),
+                # Launched 60-150 days before the window; zombies went idle 35-55 days before it,
+                # so last_accessed is always after launched_at.
+                "launched_at": (start - timedelta(days=rng.randint(60, 150))).isoformat(),
+                "last_accessed": (start - timedelta(days=rng.randint(35, 55))).isoformat() if is_zombie else (start - timedelta(days=rng.randint(1, 10))).isoformat(),
                 "utilization_cpu_pct": 0.5 if is_zombie else round(rng.uniform(10.0, 70.0), 2),
                 "inbound_traffic_mb": 0.0 if is_zombie else round(rng.uniform(20.0, 400.0), 2),
                 "io_ops": 0 if is_zombie else rng.randint(100, 8000),
                 "daily_cost": round(rng.uniform(6.0, 22.0), 2),
+                "cross_region_egress_gb": round(rng.uniform(0.0, 30.0), 2),
             }
         )
 
@@ -75,19 +80,27 @@ def generate_task2(seed: int = 7) -> Dict[str, Any]:
     service, cause, rid = spike_variants[rng.randint(0, len(spike_variants) - 1)]
 
     resources = [
-        {"resource_id": rid, "service": service, "region": "us-east-1", "owner": "platform", "launched_at": "2024-01-01", "last_accessed": "2025-06-29", "utilization_cpu_pct": 55.0, "inbound_traffic_mb": 190.0, "io_ops": 2300, "daily_cost": 28.0},
-        {"resource_id": "ec2-api-01", "service": "EC2", "region": "us-east-1", "owner": "backend", "launched_at": "2024-03-10", "last_accessed": "2025-06-29", "utilization_cpu_pct": 45.0, "inbound_traffic_mb": 420.0, "io_ops": 6400, "daily_cost": 19.0},
-        {"resource_id": "s3-data-lake", "service": "S3", "region": "us-east-1", "owner": "analytics", "launched_at": "2023-09-02", "last_accessed": "2025-06-29", "utilization_cpu_pct": 0.0, "inbound_traffic_mb": 0.0, "io_ops": 14000, "daily_cost": 11.0},
+        {"resource_id": rid, "service": service, "region": "us-east-1", "owner": "platform", "launched_at": "2024-01-01", "last_accessed": "2025-06-29", "utilization_cpu_pct": 55.0, "inbound_traffic_mb": 190.0, "io_ops": 2300, "daily_cost": 28.0, "cross_region_egress_gb": 12.0},
+        {"resource_id": "ec2-api-01", "service": "EC2", "region": "us-east-1", "owner": "backend", "launched_at": "2024-03-10", "last_accessed": "2025-06-29", "utilization_cpu_pct": 45.0, "inbound_traffic_mb": 420.0, "io_ops": 6400, "daily_cost": 19.0, "cross_region_egress_gb": 25.0},
+        {"resource_id": "s3-data-lake", "service": "S3", "region": "us-east-1", "owner": "analytics", "launched_at": "2023-09-02", "last_accessed": "2025-06-29", "utilization_cpu_pct": 0.0, "inbound_traffic_mb": 0.0, "io_ops": 14000, "daily_cost": 11.0, "cross_region_egress_gb": 8.0},
     ]
     billing = _base_billing_rows(rng, resources, days=180, start=start)
 
     spike_start_idx = 142
     spike_end_idx = 150
-    true_saving = 880.0
     dates = _date_range(180, start)
+    spike_window = (dates[spike_start_idx], dates[spike_end_idx])
+
+    pre_spike = [r["cost_usd"] for r in billing if r["resource_id"] == rid and r["date"] < spike_window[0]]
+    baseline = sum(pre_spike) / len(pre_spike)
+
+    excess = 0.0
     for row in billing:
-        if row["resource_id"] == rid and dates[spike_start_idx] <= row["date"] <= dates[spike_end_idx]:
+        if row["resource_id"] == rid and spike_window[0] <= row["date"] <= spike_window[1]:
             row["cost_usd"] = round(row["cost_usd"] * rng.uniform(3.2, 4.8), 2)
+            excess += row["cost_usd"] - baseline
+    # Saving = spend above the pre-spike baseline during the spike, derived from the data itself.
+    true_saving = round(excess, 2)
 
     return {
         "task": "task2_spike_rca",
@@ -100,7 +113,7 @@ def generate_task2(seed: int = 7) -> Dict[str, Any]:
             "resource_id": rid,
             "root_cause_category": cause,
             "true_saving_usd": true_saving,
-            "valid_root_causes": ["misconfigured_autoscale", "invocation_storm", "egress_surge", "iops_burst"],
+            "valid_root_causes": list(ROOT_CAUSES),
         },
     }
 
@@ -123,12 +136,13 @@ def generate_task3(seed: int = 7) -> Dict[str, Any]:
                 "inbound_traffic_mb": round(rng.uniform(10.0, 2000.0), 2),
                 "io_ops": rng.randint(100, 12000),
                 "daily_cost": round(rng.uniform(4.0, 38.0), 2),
+                "cross_region_egress_gb": round(rng.uniform(0.0, 60.0), 2),
             }
         )
 
     anomalies = {
         "zombie": {"resource_id": "res-003", "severity": "high"},
-        "spike": {"resource_id": "res-011", "severity": "critical"},
+        "cost_spike": {"resource_id": "res-011", "severity": "critical"},
         "overprovisioned_rds": {"resource_id": "res-019", "severity": "medium"},
         "unused_saas_seats": {"resource_id": "saas-zoom", "severity": "medium"},
         "cross_region_waste": {"resource_id": "res-025", "severity": "high"},
@@ -152,6 +166,8 @@ def generate_task3(seed: int = 7) -> Dict[str, Any]:
             r["service"] = "S3"
             r["region"] = "us-east-1"
             r["daily_cost"] = 18.0
+            # Bucket is read almost entirely from another region: heavy inter-region transfer.
+            r["cross_region_egress_gb"] = 4200.0
 
     billing = _base_billing_rows(rng, resources, days=365, start=start)
     for row in billing:

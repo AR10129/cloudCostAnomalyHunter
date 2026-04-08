@@ -2,25 +2,15 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from ._common import clamp_score
 
-_EPS = 1e-3
+_PARTIAL = {3: 1.0, 2: 0.6, 1: 0.3, 0: 0.0}
 
 
 def grade(submission: Dict[str, Any], labels: Dict[str, Any]) -> float:
-    flagged = submission.get("flags", [])
-    flagged_ids = {f.get("resource_id") for f in flagged}
+    flagged_ids = {f.get("resource_id") for f in submission.get("flags", [])}
     zombies = set(labels["zombies"])
 
     tp = len(flagged_ids & zombies)
-    fp = len([fid for fid in flagged_ids if fid not in zombies])
-
-    score = 0.0
-    if tp == 3:
-        score = 1.0
-    elif tp == 2:
-        score = 0.6
-    elif tp == 1:
-        score = 0.3
-
-    score -= 0.1 * fp
-    return min(1.0 - _EPS, max(_EPS, score))
+    fp = len(flagged_ids - zombies)
+    return clamp_score(_PARTIAL[tp] - 0.1 * fp)
